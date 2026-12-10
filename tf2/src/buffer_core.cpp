@@ -37,6 +37,7 @@
 #include <memory>
 #include <mutex>
 #include <ostream>
+#include <shared_mutex>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -193,7 +194,7 @@ BufferCore::~BufferCore() {}
 
 void BufferCore::clear()
 {
-  std::unique_lock<std::mutex> lock(frame_mutex_);
+  std::unique_lock<WriterPreferringMutex> lock(frame_mutex_);
   if (frames_.size() > 1) {
     for (std::vector<TimeCacheInterfacePtr>::iterator cache_it = frames_.begin() + 1;
       cache_it != frames_.end(); ++cache_it)
@@ -292,7 +293,7 @@ bool BufferCore::setTransformImpl(
   }
 
   {
-    std::unique_lock<std::mutex> lock(frame_mutex_);
+    std::unique_lock<WriterPreferringMutex> lock(frame_mutex_);
     CompactFrameID frame_number = lookupOrInsertFrameNumber(stripped_child_frame_id);
     TimeCacheInterfacePtr frame = getFrame(frame_number);
     if (frame == nullptr) {
@@ -646,7 +647,7 @@ geometry_msgs::msg::VelocityStamped BufferCore::lookupVelocity(
   // lookupFrameNumber and getLatestCommonTime read frameIDs_/frames_, which setTransform
   // mutates under frame_mutex_. Hold the mutex for the reads.
   {
-    std::unique_lock<std::mutex> lock(frame_mutex_);
+    std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
     getLatestCommonTime(
       lookupFrameNumber(observation_frame),
       lookupFrameNumber(tracking_frame),
@@ -864,7 +865,7 @@ void BufferCore::lookupTransformImpl(
   const TimePoint & time, tf2::Vector3 & origin_out, tf2::Quaternion & rotation_out,
   TimePoint & time_out) const
 {
-  std::unique_lock<std::mutex> lock(frame_mutex_);
+  std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
 
   if (target_frame == source_frame) {
     rotation_out = Quaternion::getIdentity();
@@ -963,7 +964,7 @@ void BufferCore::lookupTransformImpl(
   // validateFrameId reads frameIDs_, which setTransform mutates under frame_mutex_.
   // Hold the mutex here so the lookups cannot race an insertion.
   {
-    std::unique_lock<std::mutex> lock(frame_mutex_);
+    std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
     validateFrameId("lookupTransform argument target_frame", target_frame);
     validateFrameId("lookupTransform argument source_frame", source_frame);
     validateFrameId("lookupTransform argument fixed_frame", fixed_frame);
@@ -1004,7 +1005,7 @@ bool BufferCore::canTransformInternal(
   CompactFrameID target_id, CompactFrameID source_id,
   const TimePoint & time, std::string * error_msg) const
 {
-  std::unique_lock<std::mutex> lock(frame_mutex_);
+  std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
   return canTransformNoLock(target_id, source_id, time, error_msg);
 }
 
@@ -1050,7 +1051,7 @@ bool BufferCore::canTransform(
   CompactFrameID target_id;
   CompactFrameID source_id;
   {
-    std::unique_lock<std::mutex> lock(frame_mutex_);
+    std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
     target_id = validateFrameId(
       "canTransform argument target_frame", target_frame, error_msg);
     if (target_id == 0) {
@@ -1075,7 +1076,7 @@ bool BufferCore::canTransform(
   CompactFrameID source_id;
   CompactFrameID fixed_id;
   {
-    std::unique_lock<std::mutex> lock(frame_mutex_);
+    std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
     target_id = validateFrameId(
       "canTransform argument target_frame", target_frame, error_msg);
     if (target_id == 0) {
@@ -1168,7 +1169,7 @@ std::vector<std::string> BufferCore::getAllFrameNames() const
 
 std::string BufferCore::allFramesAsString() const
 {
-  std::unique_lock<std::mutex> lock(frame_mutex_);
+  std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
   return this->allFramesAsStringNoLock();
 }
 
@@ -1365,7 +1366,7 @@ tf2::TF2Error BufferCore::getLatestCommonTime(
 std::string BufferCore::allFramesAsYAML(TimePoint current_time) const
 {
   std::stringstream mstream;
-  std::unique_lock<std::mutex> lock(frame_mutex_);
+  std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
 
   TransformStorage temp;
 
@@ -1468,7 +1469,7 @@ BufferCore::addTransformableRequest(
   // across most of this method.
   std::unique_lock<std::mutex> lock(transformable_requests_mutex_);
   // Hold frame_mutex_ so that the availability check and the lookup see the same buffer.
-  std::unique_lock<std::mutex> frame_lock(frame_mutex_);
+  std::shared_lock<WriterPreferringMutex> frame_lock(frame_mutex_);
 
   TransformableRequest req;
   req.target_id = lookupFrameNumber(target_frame);
@@ -1561,7 +1562,7 @@ tf2::TF2Error BufferCore::_getLatestCommonTime(
   CompactFrameID target_frame, CompactFrameID source_frame,
   TimePoint & time, std::string * error_string) const
 {
-  std::unique_lock<std::mutex> lock(frame_mutex_);
+  std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
   return getLatestCommonTime(target_frame, source_frame, time, error_string);
 }
 
@@ -1572,7 +1573,7 @@ CompactFrameID BufferCore::_validateFrameId(
   // validateFrameId reads frameIDs_, which setTransform mutates under
   // frame_mutex_. Hold the mutex so callers (e.g. tf2_py
   // getLatestCommonTime) cannot race an insertion.
-  std::unique_lock<std::mutex> lock(frame_mutex_);
+  std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
   return validateFrameId(function_name_arg, frame_id);
 }
 
@@ -1584,7 +1585,7 @@ tf2::Duration BufferCore::getCacheLength()
 // backwards compatibility for tf methods
 bool BufferCore::_frameExists(const std::string & frame_id_str) const
 {
-  std::unique_lock<std::mutex> lock(frame_mutex_);
+  std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
   return frameIDs_.count(frame_id_str) != 0;
 }
 
@@ -1592,7 +1593,7 @@ bool BufferCore::_getParent(
   const std::string & frame_id, TimePoint time,
   std::string & parent) const
 {
-  std::unique_lock<std::mutex> lock(frame_mutex_);
+  std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
   CompactFrameID frame_number = lookupFrameNumber(frame_id);
   TimeCacheInterfacePtr frame = getFrame(frame_number);
 
@@ -1613,7 +1614,7 @@ void BufferCore::_getFrameStrings(std::vector<std::string> & vec) const
 {
   vec.clear();
 
-  std::unique_lock<std::mutex> lock(frame_mutex_);
+  std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
 
   TransformStorage temp;
 
@@ -1644,7 +1645,7 @@ void BufferCore::testTransformableRequests()
         // Hold frame_mutex_ so that the availability check and the lookup for this request
         // see the same buffer.  It is taken per request rather than across the loop so that
         // other users of the buffer are not blocked while many requests are pending.
-        std::unique_lock<std::mutex> frame_lock(frame_mutex_);
+        std::shared_lock<WriterPreferringMutex> frame_lock(frame_mutex_);
 
         // One or both of the frames may not have existed when the request was originally made.
         if (req.target_id == 0) {
@@ -1709,7 +1710,7 @@ std::string BufferCore::_allFramesAsDot(TimePoint current_time) const
 {
   std::stringstream mstream;
   mstream << "digraph G {" << std::endl;
-  std::unique_lock<std::mutex> lock(frame_mutex_);
+  std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
 
   TransformStorage temp;
 
@@ -1819,7 +1820,7 @@ void BufferCore::_chainAsVector(
 
   output.clear();  // empty vector
 
-  std::unique_lock<std::mutex> lock(frame_mutex_);
+  std::shared_lock<WriterPreferringMutex> lock(frame_mutex_);
 
   TransformAccum accum;
 

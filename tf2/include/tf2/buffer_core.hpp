@@ -35,12 +35,15 @@
 #define TF2__BUFFER_CORE_HPP_
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -346,6 +349,65 @@ protected:
   void cancelTransformableRequest(TransformableRequestHandle handle);
 
 private:
+  /// \brief Keep new readers out once a writer is waiting so TF insertions can make progress.
+  class WriterPreferringMutex
+  {
+public:
+    void lock()
+    {
+      ++writers_;
+      try {
+        mutex_.lock();
+      } catch (...) {
+        writerFinished();
+        throw;
+      }
+    }
+
+    void unlock()
+    {
+      mutex_.unlock();
+      writerFinished();
+    }
+
+    void lock_shared()
+    {
+      while (true) {
+        if (writers_.load() != 0) {
+          std::unique_lock<std::mutex> lock(reader_wait_mutex_);
+          readers_ready_.wait(lock, [this]() {return writers_.load() == 0;});
+        }
+
+        mutex_.lock_shared();
+        // A writer may have arrived just before this reader acquired the lock.
+        if (writers_.load() == 0) {
+          return;
+        }
+        mutex_.unlock_shared();
+      }
+    }
+
+    void unlock_shared()
+    {
+      mutex_.unlock_shared();
+    }
+
+private:
+    void writerFinished()
+    {
+      if (--writers_ == 0) {
+        // Pair the notification with the reader's predicate check to avoid missed wakes.
+        std::lock_guard<std::mutex> lock(reader_wait_mutex_);
+        readers_ready_.notify_all();
+      }
+    }
+
+    std::shared_mutex mutex_;
+    std::atomic<unsigned int> writers_{0};
+    std::mutex reader_wait_mutex_;
+    std::condition_variable readers_ready_;
+  };
+
   /******************** Internal Storage ****************/
 
   /** \brief The pointers to potential frames that the tree can be made of.
@@ -353,8 +415,8 @@ private:
   typedef std::vector<TimeCacheInterfacePtr> V_TimeCacheInterface;
   V_TimeCacheInterface frames_;
 
-  /** \brief A mutex to protect testing and allocating new frames on the above vector. */
-  mutable std::mutex frame_mutex_;
+  /** \brief Protects frame identifiers and transform caches. */
+  mutable WriterPreferringMutex frame_mutex_;
 
   /** \brief A map from string frame ids to CompactFrameID */
   typedef std::unordered_map<std::string, CompactFrameID> M_StringToCompactFrameID;
